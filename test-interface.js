@@ -357,6 +357,38 @@ verifier("la synthèse porte la convention LCF", presse && /positif vers l'arri�
 verifier("la synthèse porte le chiffre au rapport", presse && /88\u202F760 ± 266/.test(presse),
   presse ? presse.slice(0, 400) : "");
 
+// --- 14. sauvegarde exportee (3.2.0) ----------------------------------------
+console.log("\n14. Sauvegarde et résultats pour l'ERP");
+const vues14 = Array.from(doc.querySelectorAll("button[data-vue]")).map((b) => b.getAttribute("data-vue"));
+function exporter() {
+  let recu = null;
+  for (const v of vues14) { onglet(v); if (q("button[data-exporter]")) break; }
+  const B0 = window.Blob;
+  window.Blob = function (parts, o) { recu = parts[0]; return new B0(parts, o); };
+  clic(q("button[data-exporter]"));
+  window.Blob = B0;
+  return JSON.parse(recu);
+}
+const sv = exporter();
+verifier("la sauvegarde porte la version de l'outil", sv.resultats && sv.resultats.versionOutil === window.MoteurDraftSurvey.version);
+const ri = sv.resultats.conditions.initial, rf = sv.resultats.conditions.finale, rc = sv.resultats.conditions.controle;
+verifier("la pesée initiale y est, en pleine précision", ri.calcule === true && typeof ri.net === "number" && ri.net !== Math.round(ri.net * 100) / 100, JSON.stringify(ri).slice(0, 200));
+verifier("déplacement net = corrigé moins déductibles", Math.abs(ri.dispBrut - ri.deductibles - ri.net) < 1e-9);
+verifier("la somme des postes fait les déductibles", Math.abs(Object.values(ri.parPoste).reduce((a, b) => a + b, 0) - ri.deductibles) < 1e-9);
+verifier("une pesée non saisie est dite non calculée, avec son motif", [rc, rf].some((x) => x.calcule === false && x.motif), JSON.stringify([rc, rf]).slice(0, 300));
+verifier("les saisies sont toujours dans la sauvegarde", sv.navires.length > 0 && sv.navires[0].hydro.length === 1301);
+verifier("les résultats ne sont pas gardés dans le navigateur", !("resultats" in JSON.parse(memoire["lahune-draft-survey-v3"])));
+onglet("pesees");
+clic(q('button[data-dedmode="initial|ballast|detail"]'));
+const sv2 = exporter(), ci = sv2.resultats.conditions.initial.citernes;
+verifier("citerne par citerne : le poids de chaque citerne y est", ci.length > 0 && ci.every((x) => x.nom && x.poste === "ballast") &&
+  Math.abs(ci.reduce((a, x) => a + (x.tonnes || 0), 0) - sv2.resultats.conditions.initial.parPoste.ballast) < 1e-9, JSON.stringify(ci));
+fs.writeFileSync(path.join(RACINE, "sauvegarde-essai.json"), JSON.stringify(sv2));
+onglet("pesees");
+saisir('input[data-set="cond.initial.avBb"]', "abc");
+const sv3 = exporter().resultats.conditions.initial;
+verifier("tirant d'eau illisible : pas de résultat, et c'est dit", sv3.calcule === false && /incomplète/.test(sv3.motif), JSON.stringify(sv3));
+
 console.log("\n" + "=".repeat(76));
 console.log("RESULTAT : " + reussis + " controle(s) OK, " + echecs + " en echec");
 console.log("=".repeat(76));

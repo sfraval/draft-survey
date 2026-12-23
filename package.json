@@ -1,6 +1,6 @@
 {
   "name": "lahune-draft-survey",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "description": "Outil de pesee par tirants d'eau. L'application publiee n'a AUCUNE dependance : jsdom ne sert qu'au test d'interface et n'est jamais deploye.",
   "engines": {

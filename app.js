@@ -483,6 +483,39 @@
     return r;
   }
 
+  // Resultats ajoutes a la sauvegarde exportee (3.2.0) : l'ERP refait le calcul
+  // de son cote et compare. Pleine precision, aucun arrondi. Calcules au moment
+  // de l'export et jamais gardes dans le navigateur : une sauvegarde ne peut
+  // donc pas porter un resultat plus ancien que ses saisies.
+  function resultatsExport() {
+    var n = navire(), out = {}, ex = function (v) { return estFini(v) ? v : null; };
+    CONDITIONS.forEach(function (cd) {
+      var c = S.conditions[cd.cle], r = calculer(cd.cle);
+      if (!r) {
+        var vide = ["avBb", "avTb", "miBb", "miTb", "arBb", "arTb"].every(function (k) { return String(c[k]).trim() === ""; });
+        out[cd.cle] = { calcule: false, motif: vide ? "aucun tirant d'eau saisi" : "saisie incomplète : profil du navire, table hydrostatique ou tirants d'eau" };
+        return;
+      }
+      var parPoste = {}, citernes = [];
+      POSTES.forEach(function (p) {
+        var t = r.detailDeductibles.parPoste[p.cle];
+        parPoste[p.cle] = ex(t.tonnes);
+        t.detail.forEach(function (d) {
+          citernes.push({ id: d.tank.id, nom: d.tank.nom, poste: p.cle, sondeCorr: ex(d.calcul.sondeCorr),
+                          volume: ex(d.calcul.volume), tonnes: ex(d.tonnes) });
+        });
+      });
+      out[cd.cle] = {
+        calcule: r.ok, bloquants: r.bloquants, alertes: r.alertes,
+        assiette: ex(r.assiette), gite: ex(r.gite), quarter: ex(r.quarter), dispBrut: ex(r.dispBrut),
+        deductibles: ex(r.deductibles), net: ex(r.net), parPoste: parPoste, citernes: citernes
+      };
+    });
+    return { outil: "Draft Survey LA HUNE", versionOutil: M.version, date: new Date().toISOString(),
+             navire: n ? n.id : null, conditions: out };
+  }
+  function estFini(v) { return typeof v === "number" && isFinite(v); }
+
   // ==========================================================================
   // Fabriques de balisage
   // ==========================================================================
@@ -1807,7 +1840,7 @@
       sauver(); rendre(); return;
     }
     if (d.exporter) {
-      var txt = JSON.stringify(S, null, 2);
+      var txt = JSON.stringify(Object.assign({}, S, { resultats: resultatsExport() }), null, 2);
       var blob = new Blob([txt], { type: "application/json" });
       var url = URL.createObjectURL(blob);
       var a = document.createElement("a");

@@ -774,7 +774,7 @@
   }
 
   global.MoteurDraftSurvey = {
-    version: "3.1.0",
+    version: "3.2.0",
     lire: lire,
     arrondi: arrondi,
     prepareTable: prepareTable,
