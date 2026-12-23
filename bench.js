@@ -240,8 +240,151 @@
                             { connaissement: 88000 });
         return c.alertes.length === 1 && Math.abs(c.ecartPct - 0.8633) < 0.01;
       }
+    },
+
+    // --- citernes sondees (3.1.0) : valeurs attendues calculees a la main ---
+    {
+      nom: "Bareme colle avec virgules decimales et milliers",
+      attendu: "120,5 et 1 250,75 ; sonde 75 -> 685,625 m3",
+      test: function (M) {
+        var b = M.lireBareme("sonde\tvolume\n0\t0\n50\t120,5\n100\t1 250,75");
+        return b.points.length === 3 && b.ecartees.length === 0 && b.points[1].v === 120.5 &&
+               b.points[2].v === 1250.75 && proche(citer(M, { points: b.points }, "75", plat).volume, 685.625);
+      }
+    },
+    {
+      nom: "Ligne de bareme illisible",
+      attendu: "ecartee et signalee, jamais lue a moitie",
+      test: function (M) {
+        var b = M.lireBareme("0 0\n50 1 200\n100;2400\n150,3600");
+        return b.points.length === 3 && b.ecartees.join() === "2" && b.points[2].v === 3600;
+      }
+    },
+    {
+      nom: "Volume lu dans la table d'assiette",
+      attendu: "sonde 75, assiette 1,50 m -> 250 m3 x 1,025 = 256,25 t",
+      test: function (M) {
+        var c = citer(M, { assietteMode: "volumes", assietteBrut: VOL, assietteSens: "arriere" }, "75", { assiette: 1.5, gite: 0 });
+        return proche(c.volume, 250) && proche(c.tonnes, 256.25) && c.etatA === "corrigé";
+      }
+    },
+    {
+      nom: "Sens de lecture de la table d'assiette",
+      attendu: "meme table, positive sur l'avant : refus a 1,50 m sur l'arriere",
+      test: function (M) {
+        var c = citer(M, { assietteMode: "volumes", assietteBrut: VOL, assietteSens: "avant" }, "75", { assiette: 1.5, gite: 0 });
+        var d = citer(M, { assietteMode: "volumes", assietteBrut: VOL, assietteSens: "avant" }, "75", { assiette: -1.5, gite: 0 });
+        return c.tonnes === null && c.bloquants.length === 1 && proche(d.volume, 250);
+      }
+    },
+    {
+      nom: "Correction ajoutee a la sonde, assiette puis gite",
+      attendu: "75 - 6 + 1 = 70 -> 140 m3",
+      test: function (M) {
+        var c = citer(M, { assietteMode: "corrSonde", assietteBrut: "s 0 2\n0 0 -4\n100 0 -12", assietteSens: "arriere",
+                           giteMode: "corrSonde", giteBrut: "s -1 0 1\n0 -2 0 2\n100 -2 0 2", giteSens: "tribord" },
+                      "75", { assiette: 1.2, gite: 0.5 });
+        return proche(c.corrA, -6) && proche(c.corrG, 1) && proche(c.sondeCorr, 70) && proche(c.volume, 140);
+      }
+    },
+    {
+      nom: "Correction ajoutee au volume",
+      attendu: "75 -> 150 m3 - 3 m3 = 147 m3",
+      test: function (M) {
+        var c = citer(M, { assietteMode: "corrVolume", assietteBrut: "s 0 2\n0 0 -6\n100 0 -6", assietteSens: "arriere" }, "75", { assiette: 1, gite: 0 });
+        return proche(c.volume, 147) && proche(c.sondeCorr, 75);
+      }
+    },
+    {
+      nom: "Assiette hors de la table du bord",
+      attendu: "refus, et la pesee s'arrete",
+      test: function (M, table, NAV) {
+        var c = citer(M, { assietteMode: "volumes", assietteBrut: VOL, assietteSens: "arriere" }, "75", { assiette: 2.01, gite: 0 });
+        var r = M.pesee(Object.assign({}, NAV, { hydroPrete: table }),
+          Object.assign({}, CAS[0].releve, { blocages: c.bloquants }));
+        return c.tonnes === null && c.bloquants.length === 1 && r.ok === false && r.net === undefined;
+      }
+    },
+    {
+      nom: "Table du bord avec une case illisible",
+      attendu: "table refusee, aucun tonnage",
+      test: function (M) {
+        var c = citer(M, { assietteMode: "volumes", assietteBrut: VOL.replace("240", "24O"), assietteSens: "arriere" }, "75", { assiette: 1, gite: 0 });
+        return c.tonnes === null && /refusée/.test(c.bloquants[0]);
+      }
+    },
+    {
+      nom: "Sans table du bord",
+      attendu: "volume du bareme, « non corrige » et alerte",
+      test: function (M) {
+        var c = citer(M, {}, "75", { assiette: 1.71, gite: 0.03 });
+        return proche(c.volume, 150) && c.etatA === "non corrigé" && c.etatG === "non corrigé" && c.alertes.length === 2;
+      }
+    },
+    {
+      nom: "Citerne non sondee",
+      attendu: "signalee ; le zero saisi, lui, ne l'est pas",
+      test: function (M) {
+        var c = citer(M, {}, "", plat), z = citer(M, {}, "0", plat);
+        return c.tonnes === null && c.alertes.length === 1 && z.tonnes === 0 && z.alertes.length === 0;
+      }
+    },
+    {
+      nom: "Citerne dite vide, reste non pompable",
+      attendu: "12 m3 x 1,025 = 12,3 t ; non compte si la sonde n'est pas a 0",
+      test: function (M) {
+        var a = M.citerne(tanque({}), { valeur: "0", residu: "12" }, plat);
+        var b = M.citerne(tanque({}), { valeur: "75", residu: "12" }, plat);
+        return proche(a.tonnes, 12.3) && proche(b.volume, 150) && b.alertes.length === 1;
+      }
+    },
+    {
+      nom: "Attitude identique a celle de la pesee",
+      attendu: "assiette et gite, trois conditions",
+      test: function (M, table, NAV) {
+        return CAS.every(function (cas) {
+          var nav = Object.assign({}, NAV, { hydroPrete: table, marqueMi: cas.marqueMi });
+          var a = M.attitude(nav, cas.releve), r = M.pesee(nav, cas.releve);
+          return Math.abs(a.assiette - r.assiette) < 0.0002 && Math.abs(Math.abs(a.gite) - r.gite) < 1e-9;
+        });
+      }
+    },
+    {
+      // Second navire du banc : classeur Draught_Survey_Calculation (LBP
+      // 169,40 m), LCF depuis la perpendiculaire arriere, marque milieu
+      // differente d'une pesee a l'autre. Seules les lignes de table relevees
+      // dans le classeur sont donnees. L'ecart de 0,04 t vient du classeur, qui
+      // prolonge sa table pour la seconde correction ; le moteur s'y refuse.
+      nom: "Second navire, classeur Draught_Survey_Calculation",
+      attendu: "10 986,47 t au classeur, a 0,10 t pres",
+      test: function (M) {
+        var h = [[5.75, null, null, 381, null], [5.76, null, null, 381, null], [6.25, 21726, 37.56, 389.47, 88.296],
+          [6.26, 21763, 37.56, 389.63, 88.283], [6.75, null, null, 398, null], [6.76, null, null, 398, null],
+          [8.63, null, null, 435.4, null], [8.64, null, null, 435.58, null], [9.15, 32892, 39.40, 444.34, 83.536],
+          [9.17, 32971, 39.42, 444.70, 83.513], [9.63, null, null, 453.3, null], [9.64, null, null, 453.48, null]]
+          // le deplacement des lignes ou il n'a pas ete releve n'est jamais lu
+          .map(function (r) { return { draft: r[0], disp: r[1] === null ? r[0] * 3600 : r[1], tpc: r[2], mtc: r[3], lcf: r[4] }; });
+        var nav = function (x) {
+          return { lbp: 169.4, bau: null, toleQuille: 0, densiteTable: 1.025, lege: 6088, conventionLcf: "depuis_ap", hydro: h,
+            marqueAv: { distance: 0.92, position: "arriere" }, marqueMi: { distance: x, position: "arriere" },
+            marqueAr: { distance: 6.63, position: "avant" } };
+        };
+        var a = M.pesee(nav(0), { avBb: 5.37, avTb: 5.37, miBb: 6.275, miTb: 6.2, arBb: 7.19, arTb: 7.18, densiteBassin: 1.000, deductibles: { tout: 502.7 } });
+        var b = M.pesee(nav(1.5), { avBb: 9.1, avTb: 9.1, miBb: 9.15, miTb: 9.185, arBb: 9.18, arTb: 9.18, densiteBassin: 0.998, deductibles: { tout: 498 } });
+        return a.ok && b.ok && Math.abs(M.cargaison(a, b, {}).poids - 10986.47) <= 0.10;
+      }
     }
   ];
+
+  // Citerne d'essai : bareme droit, 2 m3 par unite de sonde, eau de mer.
+  // Table d'assiette VOL : sonde 75, 1 m -> 200 m3 ; 2 m -> 300 m3.
+  var plat = { assiette: 0, gite: 0 };
+  var VOL = "s\t0\t1\t2\n50\t100\t160\t200\n100\t200\t240\t400";
+  function tanque(o) {
+    return Object.assign({ nom: "essai", mode: "sonde", densite: "1,025", points: [{ s: 0, v: 0 }, { s: 100, v: 200 }] }, o);
+  }
+  function citer(M, o, valeur, att) { return M.citerne(tanque(o), { valeur: valeur }, att); }
+  function proche(a, b) { return typeof a === "number" && Math.abs(a - b) < 1e-6; }
 
   // --- execution ----------------------------------------------------------
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>LA HUNE — Draft Survey : validation du moteur</title>
+<title>LA HUNE - Draft Survey : validation du moteur</title>
 <style>
   /* ---------------------------------------------------------------------
      Aucune police distante, aucun CSS distant, aucun script distant.
@@ -148,7 +148,7 @@
 <header>
   <div class="hdr-in">
     <div class="marque">LA&nbsp;HUNE.</div>
-    <h1>Draft Survey — validation du moteur</h1>
+    <h1>Draft Survey - validation du moteur</h1>
     <div class="sous">Moteur v3, contrôle de non-régression sur pesée réelle documentée</div>
   </div>
 </header>
@@ -214,7 +214,7 @@
   var M = window.MoteurDraftSurvey, B = window.BancTestDraftSurvey;
 
   function fr(v, d) {
-    if (typeof v !== "number" || !isFinite(v)) return "—";
+    if (typeof v !== "number" || !isFinite(v)) return "-";
     var s = v.toFixed(d);
     var neg = s.charAt(0) === "-";
     if (neg) s = s.slice(1);
@@ -385,7 +385,7 @@
 
   function proces(out) {
     var L = [];
-    L.push("LA HUNE — Draft Survey : procès-verbal de validation du moteur");
+    L.push("LA HUNE - Draft Survey : procès-verbal de validation du moteur");
     L.push("Moteur version " + M.version);
     L.push("Date : " + new Date().toLocaleString("fr-FR"));
     L.push("Étalon : vraquier EVER SHIP, LBP 227,00 m, table du bord 1 301 lignes");
@@ -405,7 +405,7 @@
     });
     L.push("Garde-fous");
     out.gardes.forEach(function (g) {
-      L.push("  " + (g.ok ? "[OK]" : "[KO]") + " " + g.nom + " — " + g.attendu);
+      L.push("  " + (g.ok ? "[OK]" : "[KO]") + " " + g.nom + " - " + g.attendu);
     });
     L.push("");
     L.push("Chaînage : cargaison " + fr(out.chainage.moteur, 2) + " t, écart au classeur " +

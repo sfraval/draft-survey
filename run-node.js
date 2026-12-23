@@ -608,7 +608,7 @@ function rapportTexte() {
   const L = [];
   const trait = (c = "=") => c.repeat(88);
   L.push(trait());
-  L.push(`${C.gras}LA HUNE — Draft Survey : validation du moteur${C.r}`);
+  L.push(`${C.gras}LA HUNE - Draft Survey : validation du moteur${C.r}`);
   L.push(`${C.gris}moteur v${M.version} · ${new Date().toLocaleString("fr-FR")}${C.r}`);
   L.push(trait());
 
@@ -680,7 +680,7 @@ function rapportTexte() {
 function rapportMarkdown() {
   const L = [];
   const badge = conforme ? "✅ **CONFORME**" : "❌ **ÉCART DÉTECTÉ**";
-  L.push(`## Draft Survey — validation du moteur`);
+  L.push(`## Draft Survey - validation du moteur`);
   L.push("");
   L.push(`${badge} · ${totalOk} contrôle(s) conforme(s), ${totalKo} en échec · moteur v${M.version} · ${f(dureeMs, 0)} ms`);
   L.push("");

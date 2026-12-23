@@ -276,6 +276,42 @@ verifier("sonde hors barème refusée sans extrapolation",
   /hors barème/.test(ded2), ded2.slice(0, 260));
 saisir('input[data-set="cond.initial.tanks.' + idTank2 + '.valeur"]', "150");
 
+// --- 11 bis. sondes corrigees (3.1.0) : assiette initiale de l'EVER SHIP 1,707 m
+const T = (i, c) => '[data-set="tank.' + i + '.' + c + '"]';
+const S1 = (c) => '[data-set="cond.initial.tanks.' + idTank2 + '.' + c + '"]';
+const etatDed = () => norm(q("#ded-initial").textContent);
+const etatSyn = () => norm(q("#synth-initial").textContent);
+verifier("sans table, la sonde est dite non corrigée de l'assiette", /non corrigée de l'assiette/.test(etatDed()));
+saisir(S1("valeur"), "260");
+verifier("hors barème, la pesée est bloquée", /Calcul interrompu/.test(etatSyn()), etatSyn().slice(0, 200));
+saisir(S1("valeur"), "");
+verifier("citerne non sondée signalée", /non sondé, compté pour 0 t/.test(etatSyn()), etatSyn().slice(0, 300));
+saisir(S1("valeur"), "150");
+verifier("les déductibles affichés suivent les citernes", /Déductibles21\u202F960,68/.test(etatSyn()), etatSyn().slice(-160));
+
+onglet("navire");
+saisir(T(idTank2, "baremeBrut"), "0\t0\n100\t500,5\n200\t1 100,5");
+changer(T(idTank2, "assietteMode"), "volumes");
+saisir(T(idTank2, "assietteBrut"), "sonde\t0\t1\t2\n100\t500\t520,5\t541\n200\t1 100\t1 130\t1 160");
+onglet("pesees");
+verifier("sens de la table non déclaré : refus", /sens de lecture/.test(etatDed()) && /Calcul interrompu/.test(etatSyn()));
+onglet("navire");
+verifier("la table du bord est lue", /2 sondes, 3 colonnes/.test(texte()));
+changer(T(idTank2, "assietteSens"), "arriere");
+onglet("pesees");
+// assiette 1,7073 m : sonde 100 -> 500 + 20,5 x a ; sonde 200 -> 1 100 + 30 x a ; a mi-chemin 800 + 25,25 x a
+const att = window.MoteurDraftSurvey.attitude(JSON.parse(memoire["lahune-draft-survey-v3"]).navires[0],
+  JSON.parse(memoire["lahune-draft-survey-v3"]).conditions.initial).assiette;
+const attendu = ((800 + 25.25 * att) * 1.025).toFixed(3).replace(".", ",");
+console.log("     assiette " + att.toFixed(4) + " m, poids attendu " + attendu + " t");
+verifier("volume corrigé de l'assiette", etatDed().indexOf(attendu + " t") >= 0, etatDed().slice(0, 400));
+saisir(S1("valeur"), "0");
+changer(S1("valeur"), "0");
+verifier("citerne à 0 : le reste non pompable est proposé", !!q(S1("residu")));
+saisir(S1("residu"), "12");
+verifier("reste non pompable compté 12,300 t", /12,300 t/.test(etatDed()));
+saisir(S1("residu"), ""); saisir(S1("valeur"), "150");
+
 // retour en saisie globale pour la suite
 clic(q('button[data-dedmode="initial|ballast|global"]'));
 const dedG = norm(q("#ded-initial").textContent);

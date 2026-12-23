@@ -141,6 +141,224 @@
     }
   }
 
+  // --- citernes sondees ----------------------------------------------------
+  //
+  // Le code CEE-ONU (ECE/ENERGY/19) demande de corriger la sonde de l'assiette
+  // et de la gite, avec les tables du bord, et refuse une assiette hors de ces
+  // tables. Regles tenues ici :
+  //   - aucune formule de remplacement : sans table du bord, la sonde est dite
+  //     « non corrigee », et le rapport le dit ;
+  //   - hors table : refus, jamais d'extrapolation, et la pesee est bloquee ;
+  //   - une citerne non sondee est signalee, jamais comptee zero en silence.
+
+  // Decoupe d'une ligne collee. La virgule est une decimale : elle ne separe
+  // deux colonnes que si la ligne n'a aucun autre separateur (« 50,120 »).
+  function cellules(l) {
+    var p;
+    if (l.indexOf("\t") >= 0) p = l.split("\t");
+    else if (l.indexOf(";") >= 0) p = l.split(";");
+    else p = l.trim().split(/\s+/);
+    p = p.map(function (x) { return x.trim(); });
+    while (p.length > 1 && p[p.length - 1] === "") p.pop();
+    return p;
+  }
+
+  // Bareme a deux colonnes, sonde puis volume. Toute ligne qui n'a pas
+  // exactement deux nombres est ecartee ET signalee, sauf une ligne d'en-tete.
+  function lireBareme(brut) {
+    var r = { points: [], ecartees: [] }, vues = 0;
+    String(brut || "").split(/\r?\n/).forEach(function (l, i) {
+      if (!l.trim()) return;
+      vues++;
+      var p = cellules(l).filter(function (x) { return x !== ""; });
+      if (p.length === 1 && (l.match(/,/g) || []).length === 1) p = l.trim().split(",");
+      var s = p.length === 2 ? lire(p[0]) : null, v = p.length === 2 ? lire(p[1]) : null;
+      if (s === null || v === null) {
+        if (!(vues === 1 && p.every(function (x) { return lire(x) === null; }))) r.ecartees.push(i + 1);
+        return;
+      }
+      r.points.push({ s: s, v: v });
+    });
+    r.points.sort(function (a, b) { return a.s - b.s; });
+    return r;
+  }
+
+  // Table du bord a deux entrees : premiere ligne, les assiettes (ou gites) ;
+  // premiere colonne, la sonde. Une seule case illisible refuse la table.
+  function lireGrille(brut) {
+    var r = { cols: [], lignes: [], erreurs: [] };
+    var L = String(brut || "").split(/\r?\n/).filter(function (l) { return l.trim() !== ""; }).map(cellules);
+    if (!L.length) { r.erreurs.push("table vide"); return r; }
+    var tete = L[0], corps = L.slice(1);
+    if (!corps.length) { r.erreurs.push("aucune ligne de sonde"); return r; }
+    // la case du coin est vide ou porte un titre ; elle peut aussi manquer
+    var valeurs = tete.length === corps[0].length ? tete.slice(1) : tete;
+    r.cols = valeurs.map(lire);
+    if (r.cols.length < 2) r.erreurs.push("il faut au moins deux colonnes de valeurs");
+    if (r.cols.some(function (x) { return x === null; })) r.erreurs.push("première ligne illisible");
+    corps.forEach(function (p, i) {
+      var n = p.map(lire);
+      if (p.length !== r.cols.length + 1 || n.some(function (x) { return x === null; })) {
+        r.erreurs.push("ligne " + (i + 2) + " illisible ou incomplète"); return;
+      }
+      r.lignes.push({ s: n[0], v: n.slice(1) });
+    });
+    if (r.erreurs.length) return r;
+    if (r.lignes.length < 2) r.erreurs.push("il faut au moins deux lignes de sonde");
+    // colonnes remises en ordre croissant : beaucoup de tables vont de + a -
+    var ordre = r.cols.map(function (x, i) { return i; }).sort(function (a, b) { return r.cols[a] - r.cols[b]; });
+    r.lignes.forEach(function (l) { l.v = ordre.map(function (i) { return l.v[i]; }); });
+    r.cols = ordre.map(function (i) { return r.cols[i]; });
+    r.lignes.sort(function (a, b) { return a.s - b.s; });
+    for (var i = 1; i < r.cols.length; i++) if (r.cols[i] === r.cols[i - 1]) r.erreurs.push("deux colonnes identiques");
+    for (var j = 1; j < r.lignes.length; j++) if (r.lignes[j].s === r.lignes[j - 1].s) r.erreurs.push("deux lignes de sonde identiques");
+    return r;
+  }
+
+  function segment(t, x) {
+    var eps = 1e-9, n = t.length;
+    if (n < 2 || x < t[0] - eps || x > t[n - 1] + eps) return null;
+    for (var i = 1; i < n; i++) {
+      if (x <= t[i] + eps) return { i: i - 1, f: t[i] === t[i - 1] ? 0 : (x - t[i - 1]) / (t[i] - t[i - 1]) };
+    }
+    return null;
+  }
+
+  function volumeBareme(points, sonde) {
+    var q = segment((points || []).map(function (x) { return x.s; }), sonde);
+    if (!q) return null;
+    var a = points[q.i].v, b = points[q.i + 1].v;
+    return a + q.f * (b - a);
+  }
+
+  function valeurGrille(g, sonde, x) {
+    var ls = segment(g.lignes.map(function (l) { return l.s; }), sonde);
+    if (!ls) return { valeur: null, motif: "sonde " + arrondi(sonde, 3) + " hors de la table (de " + g.lignes[0].s + " à " + g.lignes[g.lignes.length - 1].s + ")" };
+    var cs = segment(g.cols, x);
+    if (!cs) return { valeur: null, motif: arrondi(x, 3) + " hors de la table (de " + g.cols[0] + " à " + g.cols[g.cols.length - 1] + ")" };
+    var h = function (l) { return l.v[cs.i] + cs.f * (l.v[cs.i + 1] - l.v[cs.i]); };
+    var a = h(g.lignes[ls.i]), b = h(g.lignes[ls.i + 1]);
+    return { valeur: a + ls.f * (b - a), motif: null };
+  }
+
+  // Assiette entre perpendiculaires (positive sur l'arriere) et gite en degres
+  // (positive sur tribord), memes formules que pesee(), disponibles avant que
+  // le reste du profil soit complet. null = pas encore calculable.
+  function attitude(navire, releve) {
+    var r = { assiette: null, gite: null };
+    var lbp = lire(navire.lbp), bau = lire(navire.bau);
+    var x = function (k) { return lire(releve[k]); };
+    var oAv = offsetMarque(navire.marqueAv && navire.marqueAv.distance, navire.marqueAv && navire.marqueAv.position).valeur;
+    var oAr = offsetMarque(navire.marqueAr && navire.marqueAr.distance, navire.marqueAr && navire.marqueAr.position).valeur;
+    var av = [x("avBb"), x("avTb")], ar = [x("arBb"), x("arTb")], mi = [x("miBb"), x("miTb")];
+    if (lbp > 0 && oAv !== null && oAr !== null && av.concat(ar).every(estNombre)) {
+      var lbm = lbp + oAv - oAr;
+      if (lbm > 0) r.assiette = ((ar[0] + ar[1]) / 2 - (av[0] + av[1]) / 2) * lbp / lbm;
+    }
+    if (bau > 0 && mi.every(estNombre)) r.gite = Math.atan((mi[1] - mi[0]) / bau) * 180 / Math.PI;
+    return r;
+  }
+
+  // Poids du contenu d'une citerne.
+  // tk : registre (nom, mode, densite, points, assietteMode, assietteBrut,
+  //      assietteSens, giteMode, giteBrut, giteSens)
+  // sa : saisie (valeur, densite, residu) ; att : attitude()
+  function citerne(tk, sa, att) {
+    var r = { tonnes: null, sonde: null, corrA: null, corrG: null, sondeCorr: null, uniteA: null, uniteG: null,
+              volume: null, densite: null, etatA: "", etatG: "", motif: "", illisible: null,
+              bloquants: [], alertes: [] };
+    var nom = "Tank « " + tk.nom + " » : ";
+    var saisie = String(sa.valeur === undefined || sa.valeur === null ? "" : sa.valeur).trim();
+    var residuBrut = String(sa.residu === undefined || sa.residu === null ? "" : sa.residu).trim();
+    if (saisie === "") {
+      r.alertes.push(nom + "non sondé, compté pour 0 t. S'il est vide, saisir 0");
+      return r;
+    }
+    var val = lire(saisie);
+    if (val === null) { r.illisible = saisie; r.alertes.push(nom + "valeur illisible « " + saisie + " »"); return r; }
+    if (tk.mode === "tonnage") { r.tonnes = val; r.motif = "tonnage direct"; return r; }
+
+    var densBrute = (sa.densite !== undefined && String(sa.densite).trim() !== "") ? sa.densite : tk.densite;
+    r.densite = lire(densBrute);
+    if (r.densite === null || r.densite <= 0) {
+      r.densite = null; r.bloquants.push(nom + "densité illisible « " + densBrute + " »"); return r;
+    }
+    var residu = residuBrut === "" ? null : lire(residuBrut);
+    if (residuBrut !== "" && (residu === null || residu < 0)) {
+      r.bloquants.push(nom + "reste non pompable illisible « " + residuBrut + " »"); return r;
+    }
+    if (residu !== null && val !== 0) {
+      r.alertes.push(nom + "reste non pompable non compté, la citerne n'est pas dite vide");
+      residu = null;
+    }
+    if (tk.mode === "sonde") r.sonde = val;
+    if (residu !== null) {
+      r.volume = residu; r.tonnes = residu * r.densite;
+      r.motif = "dit vide, reste non pompable " + residu + " m³";
+      return r;
+    }
+    if (tk.mode === "volume") { r.volume = val; r.tonnes = val * r.densite; return r; }
+
+    // -- sonde
+    var dSonde = 0, dVol = 0, volDirect = null, ko = false;
+    function axe(quoi, mode, brut, sens, sensPos, sensNeg, val0, seuil) {
+      var out = { etat: "", corr: null };
+      if (!mode) {
+        if (val0 === null) out.etat = "non corrigé";
+        else if (Math.abs(val0) < seuil) out.etat = "sans objet";
+        else {
+          out.etat = "non corrigé";
+          r.alertes.push(nom + "sonde non corrigée de " + quoi + ", aucune table du bord");
+        }
+        return out;
+      }
+      ko = true;
+      if (sens !== sensPos && sens !== sensNeg) { r.bloquants.push(nom + "sens de lecture de la table de " + quoi + " non déclaré"); return out; }
+      if (val0 === null) { r.bloquants.push(nom + quoi + " pas encore calculable, compléter le profil et les tirants d'eau"); return out; }
+      var g = lireGrille(brut);
+      if (g.erreurs.length) { r.bloquants.push(nom + "table de " + quoi + " refusée, " + g.erreurs.join(", ")); return out; }
+      var q = valeurGrille(g, val, sens === sensPos ? val0 : -val0);
+      if (q.valeur === null) { r.bloquants.push(nom + "table de " + quoi + ", " + q.motif + ". Aucun tonnage retenu"); return out; }
+      ko = false; out.corr = q.valeur; out.etat = "corrigé";
+      return out;
+    }
+    var a = axe("l'assiette", tk.assietteMode, tk.assietteBrut, tk.assietteSens, "arriere", "avant", att ? att.assiette : null, 0.005);
+    if (ko) return r;
+    var g = axe("la gîte", tk.giteMode, tk.giteBrut, tk.giteSens, "tribord", "babord", att ? att.gite : null, 0.005);
+    if (ko) return r;
+    r.etatA = a.etat; r.etatG = g.etat;
+    if (tk.assietteMode === "volumes") volDirect = a.corr;
+    else if (tk.assietteMode === "corrSonde") { r.corrA = a.corr; r.uniteA = "sonde"; dSonde += a.corr; }
+    else if (tk.assietteMode === "corrVolume") { r.corrA = a.corr; r.uniteA = "m³"; dVol += a.corr; }
+    if (tk.giteMode === "corrSonde") { r.corrG = g.corr; r.uniteG = "sonde"; dSonde += g.corr; }
+    else if (tk.giteMode === "corrVolume") { r.corrG = g.corr; r.uniteG = "m³"; dVol += g.corr; }
+
+    r.sondeCorr = val + dSonde;
+    if (volDirect !== null) {
+      // la table donne deja le volume a cette assiette : seule la gite reste,
+      // relue dans la meme table si elle corrige la sonde
+      if (dSonde !== 0) {
+        var att1 = tk.assietteSens === "arriere" ? att.assiette : -att.assiette;
+        var q2 = valeurGrille(lireGrille(tk.assietteBrut), r.sondeCorr, att1);
+        if (q2.valeur === null) { r.bloquants.push(nom + "après correction, " + q2.motif + ". Aucun tonnage retenu"); return r; }
+        volDirect = q2.valeur;
+      }
+      r.volume = volDirect;
+    } else {
+      r.volume = volumeBareme(tk.points, r.sondeCorr);
+      if (r.volume === null) {
+        r.bloquants.push(nom + "sonde " + (dSonde ? "corrigée " : "") + arrondi(r.sondeCorr, 3) +
+          " hors barème, ou barème absent. Aucun tonnage retenu" +
+          (r.sondeCorr < 0 ? ". Si la citerne est dite vide, saisir 0 et le reste non pompable" : ""));
+        return r;
+      }
+    }
+    r.volume += dVol;
+    if (r.volume < 0) { r.bloquants.push(nom + "volume négatif après correction"); r.volume = null; return r; }
+    r.tonnes = r.volume * r.densite;
+    return r;
+  }
+
   // --- moteur --------------------------------------------------------------
   //
   // navire = {
@@ -150,7 +368,8 @@
   // }
   // releve = {
   //   avBb, avTb, miBb, miTb, arBb, arTb,
-  //   densiteBassin, appliquerGite, deductibles: {cle: tonnes}
+  //   densiteBassin, appliquerGite, deductibles: {cle: tonnes},
+  //   blocages: [motifs de refus des citernes sondees]
   // }
   // options = { mode: "plein" | "bord" }
 
@@ -351,6 +570,9 @@
         ded += v;
       }
     });
+    // Refus prononces par citerne() : une citerne hors de sa table ne peut pas
+    // compter zero, la pesee s'arrete.
+    (releve.blocages || []).forEach(function (m) { B(m); });
     if (res.bloquants.length) return res;
 
     var net = dispBrut - ded;
@@ -552,7 +774,7 @@
   }
 
   global.MoteurDraftSurvey = {
-    version: "3.0.0",
+    version: "3.1.0",
     lire: lire,
     arrondi: arrondi,
     prepareTable: prepareTable,
@@ -561,6 +783,11 @@
     offsetMarque: offsetMarque,
     normaliseLcf: normaliseLcf,
     CONVENTIONS_LCF: CONVENTIONS_LCF,
+    lireBareme: lireBareme,
+    lireGrille: lireGrille,
+    valeurGrille: valeurGrille,
+    attitude: attitude,
+    citerne: citerne,
     pesee: pesee,
     cargaison: cargaison
   };

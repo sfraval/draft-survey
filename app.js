@@ -119,45 +119,38 @@
     return n.tanks.filter(function (t) { return t.poste === poste; });
   }
 
-  function analyserBareme(brut) {
-    var out = [];
-    String(brut || "").split(/\r?\n/).forEach(function (l) {
-      if (!l.trim()) return;
-      var p = l.split(/[\t;,]|\s{2,}|\s+/).filter(function (x) { return x.trim() !== ""; });
-      if (p.length < 2) return;
-      var sonde = M.lire(p[0]), vol = M.lire(p[1]);
-      if (sonde === null || vol === null) return;
-      out.push({ s: sonde, v: vol });
-    });
-    out.sort(function (a, b) { return a.s - b.s; });
-    return out;
+  // Lecture du bareme : dans le moteur (M.lireBareme), couverte par le banc.
+  // La version 3.0.0 coupait a la virgule : « 50 <tab> 120,5 » etait lu 120.
+  // Les baremes deja enregistres sont donc relus depuis le texte colle.
+  function appliquerBareme(tk) {
+    var b = M.lireBareme(tk.baremeBrut);
+    tk.bareme = b.points;
+    tk.baremeEcartees = b.ecartees;
   }
 
-  // Interpolation lineaire dans le bareme. Hors plage : null, jamais
-  // d'extrapolation, meme regle que pour la table hydrostatique.
-  function volumeParSonde(tank, sonde) {
-    var b = tank.bareme || [];
-    if (b.length < 2 || sonde === null) return null;
-    if (sonde < b[0].s - 1e-9 || sonde > b[b.length - 1].s + 1e-9) return null;
-    for (var i = 1; i < b.length; i++) {
-      if (sonde <= b[i].s + 1e-9) {
-        var lo = b[i - 1], hi = b[i];
-        if (hi.s === lo.s) return lo.v;
-        return lo.v + ((sonde - lo.s) / (hi.s - lo.s)) * (hi.v - lo.v);
-      }
-    }
-    return b[b.length - 1].v;
+  function relireBaremes(etat) {
+    var changes = [];
+    (etat.navires || []).forEach(function (v) {
+      (v.tanks || []).forEach(function (tk) {
+        if (!String(tk.baremeBrut || "").trim()) return;
+        var avant = JSON.stringify(tk.bareme || []);
+        appliquerBareme(tk);
+        if (JSON.stringify(tk.bareme) !== avant) changes.push((v.nom || "sans nom") + ", " + (tk.nom || "sans nom"));
+      });
+    });
+    return changes;
   }
 
   // Tonnage d'un poste pour une condition donnee.
   // Renvoie { tonnes, mode, detail: [...], erreurs: [...] }
   function tonnagePoste(n, cond, poste) {
-    var r = { tonnes: 0, mode: (cond.modes && cond.modes[poste]) || "global", detail: [], erreurs: [] };
+    var r = { tonnes: 0, mode: (cond.modes && cond.modes[poste]) || "global", detail: [], erreurs: [], alertes: [], bloquants: [],
+              sansTable: { assiette: [], gite: [] } };
     if (r.mode === "global") {
       var brut = cond.deductibles[poste];
       var v = M.lire(brut);
       if (String(brut).trim() !== "" && v === null) {
-        r.erreurs.push("Total " + libellePoste(poste) + " illisible : « " + brut + " »");
+        r.alertes.push("Total " + libellePoste(poste) + " illisible : « " + brut + " »");
         r.tonnes = null;
         r.illisible = brut;
         return r;
@@ -167,53 +160,60 @@
     }
     var tks = tanksDuPoste(n, poste);
     if (!tks.length) {
-      r.erreurs.push(libellePoste(poste) + " : saisie par tank demandée, mais aucun tank au registre");
+      r.alertes.push(libellePoste(poste) + " : saisie par tank demandée, mais aucun tank au registre, compté pour 0 t");
       return r;
     }
+    var att = M.attitude(n, cond);
     tks.forEach(function (tk) {
       var sa = cond.tanks[tk.id] || {};
-      var densBrute = (sa.densite !== undefined && String(sa.densite).trim() !== "") ? sa.densite : tk.densite;
-      var dens = M.lire(densBrute);
-      if (dens === null) {
-        r.erreurs.push("Tank « " + tk.nom + " » : densité illisible « " + densBrute + " »");
-        dens = null;
+      var c = M.citerne({
+        nom: tk.nom || "(sans nom)", mode: tk.mode, densite: tk.densite, points: tk.bareme,
+        assietteMode: tk.assietteMode, assietteBrut: tk.assietteBrut, assietteSens: tk.assietteSens,
+        giteMode: tk.giteMode, giteBrut: tk.giteBrut, giteSens: tk.giteSens
+      }, sa, att);
+      if (tk.mode === "sonde" && c.tonnes !== null && tk.assietteMode !== "volumes" && (tk.baremeEcartees || []).length) {
+        c.alertes.push("Tank « " + (tk.nom || "(sans nom)") + " » : barème, ligne(s) " + tk.baremeEcartees.join(", ") + " illisible(s) et écartée(s)");
       }
-      var saisie = String(sa.valeur === undefined ? "" : sa.valeur).trim();
-      var val = M.lire(saisie);
-      var tonnes = null, motif = "";
-
-      if (saisie !== "" && val === null) {
-        r.erreurs.push("Tank « " + tk.nom + " » : valeur illisible « " + saisie + " »");
-        r.illisible = saisie;
-      } else if (val !== null && dens !== null) {
-        if (tk.mode === "tonnage") {
-          tonnes = val;
-          motif = "tonnage direct";
-        } else if (tk.mode === "volume") {
-          tonnes = val * dens;
-          motif = nb(val, 3) + " m³ × " + nb(dens, 4);
-        } else {
-          var vol = volumeParSonde(tk, val);
-          if (vol === null) {
-            r.erreurs.push("Tank « " + tk.nom + " » : sonde " + saisie +
-              " hors barème, ou barème absent. Aucun tonnage retenu.");
-          } else {
-            tonnes = vol * dens;
-            motif = "sonde " + nb(val, 1) + " → " + nb(vol, 3) + " m³ × " + nb(dens, 4);
-          }
-        }
-      }
-      if (tonnes !== null && r.tonnes !== null) r.tonnes += tonnes;
+      if (c.illisible !== null) r.illisible = c.illisible;
+      // « non corrigee » : deja dit a cote du poids ; une seule alerte groupee
+      // par pesee, sinon quinze ballasts donnent trente lignes.
+      c.alertes = c.alertes.filter(function (m) { return !/aucune table du bord$/.test(m); });
+      if (c.tonnes !== null && c.etatA === "non corrigé") r.sansTable.assiette.push(tk.nom || "(sans nom)");
+      if (c.tonnes !== null && c.etatG === "non corrigé") r.sansTable.gite.push(tk.nom || "(sans nom)");
+      r.bloquants = r.bloquants.concat(c.bloquants);
+      r.alertes = r.alertes.concat(c.alertes);
+      r.erreurs = r.erreurs.concat(c.bloquants, c.alertes);
+      if (c.bloquants.length) r.tonnes = null;
+      if (c.tonnes !== null && r.tonnes !== null) r.tonnes += c.tonnes;
       r.detail.push({
-        tank: tk, tonnes: tonnes, motif: motif,
+        tank: tk, tonnes: c.tonnes, motif: motifCiterne(c), calcul: c,
+        nonSonde: String(sa.valeur === undefined ? "" : sa.valeur).trim() === "",
         statut: sa.statut || "moi", obs: sa.obs || ""
       });
     });
     return r;
   }
 
+  function signe(v, d) { return (v > 0 ? "+" : "") + nb(v, d); }
+
+  // Le calcul en clair : sonde lue, corrections, volume, densite.
+  function motifCiterne(c) {
+    if (c.motif) return c.motif;
+    if (c.volume === null || c.densite === null) return "";
+    var m = "";
+    if (c.sonde !== null) {
+      m = "sonde " + nb(c.sonde, 1);
+      if (c.corrA !== null) m += ", assiette " + signe(c.corrA, 2) + (c.uniteA === "m³" ? " m³" : "");
+      if (c.corrG !== null) m += ", gîte " + signe(c.corrG, 2) + (c.uniteG === "m³" ? " m³" : "");
+      if (c.etatA === "non corrigé") m += ", non corrigée de l'assiette";
+      if (c.etatG === "non corrigé") m += ", non corrigée de la gîte";
+      m += " → ";
+    }
+    return m + nb(c.volume, 3) + " m³ × " + nb(c.densite, 4);
+  }
+
   function deductiblesCondition(n, cond) {
-    var res = { total: 0, parPoste: {}, erreurs: [], illisibles: [] };
+    var res = { total: 0, parPoste: {}, alertes: [], bloquants: [], illisibles: [] }, sansA = [], sansG = [];
     POSTES.forEach(function (p) {
       var t = tonnagePoste(n, cond, p.cle);
       res.parPoste[p.cle] = t;
@@ -221,8 +221,13 @@
       if (t.illisible !== undefined) {
         res.illisibles.push({ cle: p.cle, brut: t.illisible });
       }
-      res.erreurs = res.erreurs.concat(t.erreurs);
+      res.alertes = res.alertes.concat(t.alertes);
+      res.bloquants = res.bloquants.concat(t.bloquants);
+      sansA = sansA.concat(t.sansTable.assiette);
+      sansG = sansG.concat(t.sansTable.gite);
     });
+    if (sansA.length) res.alertes.push("Sonde non corrigée de l'assiette, aucune table du bord : " + sansA.join(", "));
+    if (sansG.length) res.alertes.push("Sonde non corrigée de la gîte, aucune table du bord : " + sansG.join(", "));
     return res;
   }
 
@@ -276,6 +281,7 @@
     POSTES.forEach(function (p) { if (!d.modes[p.cle]) d.modes[p.cle] = "global"; });
   });
   if (!S.dossier) S.dossier = etatVide().dossier;
+  var baremesRelus = relireBaremes(S);
 
   var derniereEcritureOk = true;
   function sauver() {
@@ -300,7 +306,7 @@
   };
 
   function nb(v, d) {
-    if (typeof v !== "number" || !isFinite(v)) return "—";
+    if (typeof v !== "number" || !isFinite(v)) return "-";
     var s = Math.abs(v).toFixed(d);
     var p = s.split(".");
     p[0] = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, "\u202F");
@@ -329,7 +335,7 @@
     { cle: "mtc", libelle: "MTC (t.m/cm)" },
     { cle: "lcf", libelle: "LCF (m)" },
     { cle: "lcb", libelle: "LCB (m)" },
-    { cle: "", libelle: "— ignorer —" }
+    { cle: "", libelle: "- ignorer -" }
   ];
 
   function decouper(brut) {
@@ -337,7 +343,10 @@
     var matrice = [], rejetees = 0, largeurs = {};
     lignes.forEach(function (ligne) {
       if (!ligne.trim()) return;
-      var parts = ligne.split(/\t|;|\s{2,}|,(?=\s)|\s+/).filter(function (x) { return x !== ""; });
+      // Une ligne collee depuis un tableur est separee par des tabulations :
+      // « 31 623 » y est un seul nombre, pas deux colonnes.
+      var parts = ligne.split(ligne.indexOf("\t") >= 0 ? /\t/ : /;|\s{2,}|,(?=\s)|\s+/)
+        .filter(function (x) { return x.trim() !== ""; });
       var nums = parts.map(function (x) { return M.lire(x); });
       if (nums.length < 2 || nums.some(function (n) { return n === null; })) { rejetees++; return; }
       matrice.push(nums);
@@ -454,11 +463,12 @@
       avBb: c.avBb, avTb: c.avTb, miBb: c.miBb, miTb: c.miTb, arBb: c.arBb, arTb: c.arTb,
       densiteBassin: c.densiteBassin,
       appliquerGite: !!c.appliquerGite,
-      deductibles: dedMoteur
+      deductibles: dedMoteur,
+      blocages: ded.bloquants
     });
     r.detailDeductibles = ded;
-    if (ded.erreurs.length) {
-      r.alertes = (r.alertes || []).concat(ded.erreurs);
+    if (ded.alertes.length) {
+      r.alertes = (r.alertes || []).concat(ded.alertes);
     }
     // Derogation de marque milieu : tracee dans le journal, pas seulement appliquee.
     if (String(c.miDistance).trim() !== "" && r.journal) {
@@ -548,6 +558,11 @@
     var n = navire();
     var h = "";
 
+    if (baremesRelus.length) {
+      h += '<div class="msg alerte"><strong>Barèmes relus.</strong> La version précédente coupait les volumes à la ' +
+        'virgule ou à l\'espace. Ces barèmes ont changé, et les pesées qui s\'en servent aussi : ' +
+        ech(baremesRelus.join(" ; ")) + '.</div>';
+    }
     h += '<h2 class="section">Profils enregistrés</h2>';
     h += '<div class="carte plate">';
     if (!S.navires.length) {
@@ -611,7 +626,7 @@
       var xr = M.offsetMarque(n.marqueAr.distance, n.marqueAr.position).valeur;
       var lbm = lbp + xa - xr;
       h += '<div class="msg' + (lbm > 0 ? "" : " bloquant") + '">LBM calculée : <strong>' +
-        nb(lbm, 3) + ' m</strong>' + (lbm > 0 ? "" : " — vérifiez les distances") + '</div>';
+        nb(lbm, 3) + ' m</strong>' + (lbm > 0 ? "" : " - vérifiez les distances") + '</div>';
     }
     h += '</div>';
 
@@ -621,7 +636,7 @@
       'lisez l\'en-tête de la table du bord et déclarez-la.</p>';
     h += '<div class="carte">' + selecteur({
       libelle: "Le LCF de la table est donné", chemin: "navire.conventionLcf",
-      valeur: n.conventionLcf, vide: "— à déclarer —",
+      valeur: n.conventionLcf, vide: "- à déclarer -",
       invalide: !n.conventionLcf,
       note: n.conventionLcf ? "" : "sans cette déclaration, le calcul est bloqué",
       options: Object.keys(M.CONVENTIONS_LCF).map(function (k) {
@@ -664,15 +679,17 @@
                     valeur: tk.densite, note: "modifiable pesée par pesée" }) +
             '</div>';
           if (tk.mode === "sonde") {
-            var nbPts = (tk.bareme || []).length;
             h += '<label class="champ" style="margin-top:10px">' +
               '<span class="champ-tete"><span class="champ-lbl">Barème du tank</span>' +
               '<span class="champ-unite" id="bar-' + tk.id + '">' +
-              (nbPts ? nbPts + ' points' : 'vide') + '</span></span>' +
+              ech(etatBareme(tk)) + '</span></span>' +
               '<textarea data-set="tank.' + tk.id + '.baremeBrut" rows="4" ' +
               'placeholder="sonde&#9;volume&#10;0&#9;0&#10;50&#9;120,5">' + ech(tk.baremeBrut || "") + '</textarea>' +
               '<span class="champ-note">Deux colonnes, sonde puis volume. Interpolation linéaire entre ' +
-              'les points, et refus hors plage : même règle que pour la table hydrostatique.</span></label>';
+              'les points, et refus hors plage : même règle que pour la table hydrostatique. ' +
+              'La virgule est une décimale.' +
+              (tk.assietteMode === "volumes" ? ' Inutile ici : la table d\'assiette donne déjà le volume.' : '') + '</span></label>';
+            h += vueCorrection(tk, "assiette") + vueCorrection(tk, "gite");
           }
           h += '</div>';
         });
@@ -680,6 +697,46 @@
       }
       h += '</div>';
     });
+    return h;
+  }
+
+  function etatBareme(tk) {
+    var k = (tk.bareme || []).length, e = (tk.baremeEcartees || []);
+    return (k ? k + " points" : "vide") + (e.length ? ", ligne(s) écartée(s) : " + e.join(", ") : "");
+  }
+
+  function etatGrille(brut) {
+    if (!String(brut || "").trim()) return "vide";
+    var g = M.lireGrille(brut);
+    if (g.erreurs.length) return "refusée : " + g.erreurs.join(", ");
+    return g.lignes.length + " sondes, " + g.cols.length + " colonnes, de " + nb(g.cols[0], 2) + " à " + nb(g.cols[g.cols.length - 1], 2);
+  }
+
+  // Tables de correction du bord, pour l'assiette puis pour la gite.
+  function vueCorrection(tk, quoi) {
+    var A = quoi === "assiette", ch = "tank." + tk.id + "." + quoi, mode = tk[quoi + "Mode"] || "";
+    var opts = [];
+    if (A) opts.push({ cle: "volumes", libelle: "Le volume, pour chaque assiette" });
+    opts.push({ cle: "corrSonde", libelle: "Une correction à ajouter à la sonde" });
+    opts.push({ cle: "corrVolume", libelle: "Une correction à ajouter au volume (m³)" });
+    var h = '<div class="grille g2" style="margin-top:10px">' +
+      selecteur({ libelle: A ? "Assiette : la table du bord donne" : "Gîte : la table du bord donne",
+        chemin: ch + "Mode", valeur: mode, vide: "Pas de table, sonde non corrigée", options: opts }) +
+      (mode ? selecteur({ libelle: "Sens de lecture de la table", chemin: ch + "Sens", valeur: tk[quoi + "Sens"] || "",
+        vide: "À déclarer", invalide: !tk[quoi + "Sens"], note: !tk[quoi + "Sens"] ? "aucune valeur par défaut" : "",
+        options: A ? [{ cle: "arriere", libelle: "Positive sur l'arrière" }, { cle: "avant", libelle: "Positive sur l'avant" }]
+                   : [{ cle: "tribord", libelle: "Positive sur tribord" }, { cle: "babord", libelle: "Positive sur bâbord" }] }) : "") +
+      '</div>';
+    if (mode) {
+      h += '<label class="champ" style="margin-top:10px"><span class="champ-tete"><span class="champ-lbl">' +
+        (A ? "Table d'assiette" : "Table de gîte") + '</span><span class="champ-unite" id="gr-' + quoi + 'Brut-' + tk.id + '">' +
+        ech(etatGrille(tk[quoi + "Brut"])) + '</span></span>' +
+        '<textarea data-set="' + ch + 'Brut" rows="4" placeholder="sonde&#9;0&#9;1&#9;2&#10;0&#9;0&#9;2,5&#9;5&#10;50&#9;120,5&#9;124&#9;127,5">' +
+        ech(tk[quoi + "Brut"] || "") + '</textarea>' +
+        '<span class="champ-note">Première ligne : ' + (A ? "les assiettes, en mètres" : "les gîtes, en degrés") +
+        '. Première colonne : la sonde lue, dans la même unité que le barème. Une case illisible fait refuser la table ; ' +
+        'hors de la table, la pesée est bloquée.</span></label>';
+    }
     return h;
   }
 
@@ -745,7 +802,7 @@
         chemin: "import." + c,
         valeur: im.affectation[c],
         options: ROLES.filter(function (r) { return r.cle !== ""; }),
-        vide: "— ignorer —",
+        vide: "- ignorer -",
         note: "de " + nb(p.min, 2) + " à " + nb(p.max, 2) + (p.croissante ? ", croissante" : "")
       });
     }
@@ -900,7 +957,7 @@
         (mode === "detail") + '"' + (tks.length ? "" : " disabled") + '>Par tank</button>' +
         '</div>' +
         '<span class="poste-total">' +
-        (t.tonnes === null ? "illisible" : nb(t.tonnes, DEC.deductible) + " t") + '</span>' +
+        (t.tonnes === null ? (t.bloquants.length ? "bloqué" : "illisible") : nb(t.tonnes, DEC.deductible) + " t") + '</span>' +
         '</div>';
 
       if (mode === "global") {
@@ -930,6 +987,10 @@
                     chemin: "cond." + cle + ".tanks." + tk.id + ".valeur", valeur: sa.valeur || "" }) +
             champ({ libelle: "Densité", chemin: "cond." + cle + ".tanks." + tk.id + ".densite",
                     valeur: (sa.densite !== undefined && String(sa.densite).trim() !== "") ? sa.densite : tk.densite }) +
+            (tk.mode !== "tonnage" && (M.lire(sa.valeur) === 0 || String(sa.residu || "").trim() !== "") ?
+              champ({ libelle: "Reste non pompable", unite: "m³",
+                      chemin: "cond." + cle + ".tanks." + tk.id + ".residu", valeur: sa.residu || "",
+                      note: "citerne dite vide : volume qui reste au fond" }) : "") +
             selecteur({ libelle: "Statut de la mesure",
                         chemin: "cond." + cle + ".tanks." + tk.id + ".statut", valeur: statut,
                         options: STATUTS.map(function (x) { return { cle: x.cle, libelle: x.libelle }; }) }) +
@@ -937,7 +998,7 @@
                     chemin: "cond." + cle + ".tanks." + tk.id + ".obs", valeur: sa.obs || "" }) +
             '</div>' +
             '<div class="tank-calc">' +
-            (det.tonnes === null || det.tonnes === undefined ? "—" : nb(det.tonnes, 3) + " t") +
+            (det.tonnes === null || det.tonnes === undefined ? "-" : nb(det.tonnes, 3) + " t") +
             (det.motif ? ' <span class="tank-motif">' + ech(det.motif) + '</span>' : "") +
             '</div>' +
             // Les refus propres a ce tank s'affichent ici, au plus pres de la
@@ -950,7 +1011,7 @@
       h += '</div>';
     });
 
-    h += '<div class="msg' + (calc.illisibles.length ? " bloquant" : "") + '">' +
+    h += '<div class="msg' + (calc.illisibles.length || calc.bloquants.length ? " bloquant" : "") + '">' +
       '<strong>Total des déductibles : ' + nb(calc.total, DEC.deductible) + ' t</strong> ' +
       POSTES.map(function (p) {
         var t = calc.parPoste[p.cle];
@@ -967,7 +1028,7 @@
     if (String(c.miDistance).trim() === "" || d === null) {
       return "Marque milieu propre à cette pesée";
     }
-    return "Marque milieu propre à cette pesée — active : " + nb(d, 3) + " m " +
+    return "Marque milieu propre à cette pesée - active : " + nb(d, 3) + " m " +
       (c.miPosition === "avant" ? "en avant du milieu" : "en arrière du milieu");
   }
 
@@ -976,18 +1037,13 @@
     if (!r) return '<div class="msg" style="margin-top:12px">Six lectures de tirants d\'eau sont nécessaires.</div>';
     var h = messages(r);
     if (!r.ok) return h;
-    var ded = 0;
-    POSTES.forEach(function (p) {
-      var v = M.lire(S.conditions[cle].deductibles[p.cle]);
-      if (v !== null) ded += v;
-    });
     h += '<div class="tab-defile" style="margin-top:12px"><table class="res"><tbody>' +
       ligne("Quarter mean moulé", nb(r.quarterMoule, DEC.entree), "m") +
       ligne("Assiette entre perpendiculaires", nb(r.assiette, DEC.correction), "m") +
       ligne("Déplacement en table", nb(r.disp, DEC.deplacement), "t") +
       ligne("Correction d'assiette totale", nb(r.corrAssiette, DEC.tonnesCorr), "t") +
       ligne("Déplacement brut", nb(r.dispBrut, DEC.deplacement), "t", "pivot") +
-      ligne("Déductibles", nb(ded, DEC.deductible), "t") +
+      ligne("Déductibles", nb(r.deductibles, DEC.deductible), "t") +
       ligne("Déplacement net", nb(r.net, DEC.deplacement), "t", "finale") +
       '</tbody></table></div>';
     return h;
@@ -1123,12 +1179,12 @@
 
     B.push({ type: "titre", texte: "Rapport de pesée par tirants d'eau" });
     B.push({ type: "paires", lignes: [
-      ["Référence de mission", S.dossier.reference || "—"],
-      ["Navire", n.nom || "—"],
-      ["Pavillon", n.pavillon || "—"],
-      ["Port", S.dossier.port || "—"],
-      ["Nature de la cargaison", S.dossier.cargaison || "—"],
-      ["Expert", S.dossier.expert || "—"],
+      ["Référence de mission", S.dossier.reference || "-"],
+      ["Navire", n.nom || "-"],
+      ["Pavillon", n.pavillon || "-"],
+      ["Port", S.dossier.port || "-"],
+      ["Nature de la cargaison", S.dossier.cargaison || "-"],
+      ["Expert", S.dossier.expert || "-"],
       ["Opération", c.sens === "chargement" ? "Chargement" : "Déchargement"]
     ] });
 
@@ -1137,7 +1193,7 @@
       "Le signe des corrections dépend de conventions qui varient d'un chantier à l'autre. " +
       "Celles retenues pour la présente pesée sont déclarées ci-dessous et versées au dossier." });
     B.push({ type: "paires", lignes: [
-      ["Convention du LCF de la table", M.CONVENTIONS_LCF[n.conventionLcf] || "—"],
+      ["Convention du LCF de la table", M.CONVENTIONS_LCF[n.conventionLcf] || "-"],
       ["Densité de référence de la table", nb(M.lire(n.densiteTable), DEC.densite)],
       ["Longueur entre perpendiculaires", nb(M.lire(n.lbp), 3) + " m"],
       ["Bau", nb(M.lire(n.bau), 3) + " m"],
@@ -1218,12 +1274,12 @@
         var t = ded.parPoste[pp.cle];
         if (t.mode === "global") {
           lignesDed.push([pp.libelle, "Total du poste",
-            t.tonnes === null ? "—" : nb(t.tonnes, DEC.deductible), "—", "—"]);
+            t.tonnes === null ? "-" : nb(t.tonnes, DEC.deductible), "-", "-"]);
         } else {
           t.detail.forEach(function (dt) {
             lignesDed.push([pp.libelle, dt.tank.nom || "(sans nom)",
-              dt.tonnes === null ? "—" : nb(dt.tonnes, 3),
-              libelleStatut(dt.statut), dt.obs || "—"]);
+              dt.tonnes === null ? (dt.nonSonde ? "non sondé" : "-") : nb(dt.tonnes, 3),
+              libelleStatut(dt.statut), dt.obs || "-"]);
           });
         }
       });
@@ -1232,7 +1288,17 @@
         largeurs: [1800, 2100, 1400, 1900, 1800],
         alignements: ["left", "left", "right", "left", "left"],
         mono: [false, false, true, false, false],
-        lignes: lignesDed.length ? lignesDed : [["—", "—", "—", "—", "—"]] });
+        lignes: lignesDed.length ? lignesDed : [["-", "-", "-", "-", "-"]] });
+      var cit = lignesCiternes(ded);
+      if (cit.length) {
+        B.push({ type: "texte", texte: "Citernes sondées : du relevé au poids" });
+        B.push({ type: "tableau",
+          entetes: ["Citerne", "Sonde lue", "Corr. assiette", "Corr. gîte", "Sonde corrigée", "Volume (m³)", "Densité", "Poids (t)"],
+          largeurs: [1600, 950, 1200, 1200, 1050, 1100, 850, 1050],
+          alignements: ["left", "right", "right", "right", "right", "right", "right", "right"],
+          mono: [false, true, true, true, true, true, true, true],
+          lignes: cit });
+      }
 
       if (r.alertes && r.alertes.length) {
         B.push({ type: "encadre", texte: "Points relevés à cette pesée : " + r.alertes.join(" ; ") + "." });
@@ -1249,9 +1315,9 @@
       ["Cargaison " + (c.sens === "chargement" ? "chargée" : "déchargée"), nb(c.poids, DEC.cargaison) + " t"],
       ["Chiffre retenu au rapport", nb(Math.round(c.poids), 0) + " t ± " + nb(Math.round(c.incertitude), 0) + " t"],
       ["Incertitude retenue", nb(c.tauxIncertitude * 100, 2) + " %"],
-      ["Connaissement", c.connaissement ? nb(c.connaissement, 0) + " t" : "—"],
+      ["Connaissement", c.connaissement ? nb(c.connaissement, 0) + " t" : "-"],
       ["Écart au connaissement", c.connaissement
-        ? nb(c.ecart, DEC.cargaison) + " t, soit " + nb(c.ecartPct, 3) + " %" : "—"]
+        ? nb(c.ecart, DEC.cargaison) + " t, soit " + nb(c.ecartPct, 3) + " %" : "-"]
     ] });
     B.push({ type: "texte", texte:
       "Le déplacement lège et la constante du bord s'éliminent par différence entre les deux pesées : " +
@@ -1268,6 +1334,28 @@
     B.push({ type: "journal", lignes: pb.journal });
 
     return B;
+  }
+
+  // Detail des citernes saisies en sonde ou en volume, pour le contradictoire.
+  function lignesCiternes(ded) {
+    var L = [];
+    POSTES.forEach(function (pp) {
+      var t = ded.parPoste[pp.cle];
+      if (t.mode === "global") return;
+      t.detail.forEach(function (dt) {
+        var c = dt.calcul;
+        if (dt.tank.mode === "tonnage" || c.volume === null) return;
+        var corr = function (v, u, etat) {
+          if (v !== null) return signe(v, 2) + (u === "m³" ? " m³" : "");
+          return c.sonde === null || etat === "" ? "-" : (etat === "corrigé" ? "dans la table" : etat);
+        };
+        L.push([dt.tank.nom || "(sans nom)", c.sonde === null ? "-" : nb(c.sonde, 2),
+          corr(c.corrA, c.uniteA, c.etatA), corr(c.corrG, c.uniteG, c.etatG),
+          c.sondeCorr === null ? "-" : nb(c.sondeCorr, 2),
+          nb(c.volume, 3), nb(c.densite, 4), nb(c.tonnes, 3)]);
+      });
+    });
+    return L;
   }
 
   function exporterRapport() {
@@ -1301,9 +1389,9 @@
     });
     return [
       "LA HUNE - Pesée par tirants d'eau",
-      "Référence : " + (S.dossier.reference || "—"),
-      "Navire : " + (n.nom || "—") + (n.pavillon ? ", " + n.pavillon : ""),
-      "Port : " + (S.dossier.port || "—") + " · Cargaison : " + (S.dossier.cargaison || "—"),
+      "Référence : " + (S.dossier.reference || "-"),
+      "Navire : " + (n.nom || "-") + (n.pavillon ? ", " + n.pavillon : ""),
+      "Port : " + (S.dossier.port || "-") + " · Cargaison : " + (S.dossier.cargaison || "-"),
       "",
       "Déplacement net au départ   : " + nb(c.netInitial, DEC.deplacement) + " t",
       "Déplacement net à l'arrivée : " + nb(c.netFinal, DEC.deplacement) + " t",
@@ -1312,7 +1400,7 @@
       "Chiffre au rapport : " + nb(Math.round(c.poids), 0) + " ± " + nb(Math.round(c.incertitude), 0) + " t",
       c.connaissement ? "Connaissement : " + nb(c.connaissement, 0) + " t, écart " + nb(c.ecartPct, 3) + " %" : "",
       "",
-      "Convention du LCF : " + (M.CONVENTIONS_LCF[n.conventionLcf] || "—")
+      "Convention du LCF : " + (M.CONVENTIONS_LCF[n.conventionLcf] || "-")
     ].filter(function (x) { return x !== ""; }).join("\n");
   }
 
@@ -1396,7 +1484,7 @@
       '</tbody></table></div></div>';
     out.cas.forEach(function (cas) {
       var ko = cas.lignes.filter(function (l) { return !l.ok; }).length;
-      h += '<details class="repli"><summary>Cas ' + ech(cas.nom) + ' — ' +
+      h += '<details class="repli"><summary>Cas ' + ech(cas.nom) + ' - ' +
         (ko ? ko + " écart(s)" : "conforme") + '</summary>' +
         '<div class="tab-defile"><table class="res"><thead><tr><th>Grandeur</th><th>Moteur</th>' +
         '<th>Référence</th><th>Écart</th><th>État</th></tr></thead><tbody>';
@@ -1484,7 +1572,7 @@
       var tk = (nv.tanks || []).filter(function (x) { return x.id === p[1]; })[0];
       if (!tk) return;
       tk[p[2]] = valeur;
-      if (p[2] === "baremeBrut") tk.bareme = analyserBareme(valeur);
+      if (p[2] === "baremeBrut") appliquerBareme(tk);
     } else if (p[0] === "dossier") {
       S.dossier[p[1]] = valeur;
     } else if (p[0] === "import" && importation) {
@@ -1527,13 +1615,18 @@
         if (zd) zd.innerHTML = blocDeductibles(p[1]);
       }
     } else if (p[0] === "tank") {
+      if (p[2] === "assietteBrut" || p[2] === "giteBrut") {
+        var nvG = navire();
+        var tkG = nvG ? (nvG.tanks || []).filter(function (x) { return x.id === p[1]; })[0] : null;
+        var zg = document.getElementById("gr-" + p[2] + "-" + p[1]);
+        if (zg && tkG) zg.textContent = etatGrille(tkG[p[2]]);
+      }
       if (p[2] === "baremeBrut") {
         var nvB = navire();
         var tkB = nvB ? (nvB.tanks || []).filter(function (x) { return x.id === p[1]; })[0] : null;
         var zb = document.getElementById("bar-" + p[1]);
         if (zb && tkB) {
-          var nn = (tkB.bareme || []).length;
-          zb.textContent = nn ? nn + " points" : "vide";
+          zb.textContent = etatBareme(tkB);
         }
       }
       // une densite ou un bareme modifie change tous les tonnages calcules
@@ -1618,7 +1711,12 @@
         mode: "tonnage",
         densite: def.densite,
         baremeBrut: "",
-        bareme: []
+        bareme: [],
+        baremeEcartees: [],
+        // Tables de correction du bord. Vide = pas de table : la sonde reste
+        // « non corrigee » et le rapport le dit.
+        assietteMode: "", assietteBrut: "", assietteSens: "",
+        giteMode: "", giteBrut: "", giteSens: ""
       });
       sauver(); rendre(); return;
     }

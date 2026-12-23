@@ -20,7 +20,7 @@
 // reseau, et la chaine d'integration refuse ce cas.
 // =============================================================================
 
-var VERSION = "3.0.0";
+var VERSION = "3.1.0";
 var CACHE = "lahune-draft-survey-" + VERSION;
 
 var FICHIERS = [
