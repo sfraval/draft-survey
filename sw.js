@@ -20,7 +20,7 @@
 // reseau, et la chaine d'integration refuse ce cas.
 // =============================================================================
 
-var VERSION = "3.2.0";
+var VERSION = "3.2.1";
 var CACHE = "lahune-draft-survey-" + VERSION;
 
 var FICHIERS = [
@@ -54,7 +54,8 @@ self.addEventListener("activate", function (e) {
   e.waitUntil(
     caches.keys().then(function (noms) {
       return Promise.all(noms.map(function (n) {
-        if (n !== CACHE) return caches.delete(n);
+        // Seulement les siens : les autres outils partagent le meme domaine.
+        if (n !== CACHE && n.indexOf("lahune-draft-survey-") === 0) return caches.delete(n);
         return null;
       }));
     }).then(function () { return self.clients.claim(); })
